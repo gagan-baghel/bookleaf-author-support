@@ -5,7 +5,7 @@ A support portal for BookLeaf Publishing with two sides:
 - **Author portal**: authors sign in, see their books and royalties, raise support tickets and follow replies live.
 - **Admin portal**: the ops team works one queue. Every ticket is automatically classified and prioritised, opens with a drafted reply grounded in BookLeaf's policies, and can be edited, noted internally, assigned and resolved.
 
-**Live demo:** _URL added after deployment_
+**Live demo:** https://bookleaf-author-support-silk.vercel.app
 
 ## Test logins
 
