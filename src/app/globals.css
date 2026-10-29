@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+/*
+ * BookLeaf "sunflower" theme: a warm cream page, white rounded cards, sunflower yellow for
+ * actions and progress, black line illustrations. Text sits in a soft black; yellow is never
+ * used for text, only behind it.
+ */
+@theme {
+  --color-cream: #fbf5e8;
+  --color-card: #ffffff;
+  --color-mist: #f4f3ef;
+  --color-mist-dark: #e9e7e0;
+  --color-ink: #222222;
+  --color-ink-soft: #3a3a3a;
+  --color-muted: #7c7a74;
+  --color-faint: #aaa79f;
+  --color-sun: #f6c945;
+  --color-sun-deep: #ecb92a;
+  --color-sun-pale: #fdf1c7;
+  --color-sun-wash: #fef8e4;
+  --color-leaf: #2f7d55;
+  --color-coral: #d9472b;
+  --color-coral-pale: #fde4dc;
+
+  --color-edge: #ece4d0;
+  --shadow-soft: 0 1px 2px rgba(70, 55, 20, 0.05);
+}
+
+@theme inline {
+  --font-sans: var(--font-poppins);
+}
+
+body {
+  @apply bg-cream font-sans text-[15px] leading-normal text-ink antialiased;
+}
+
+:focus-visible {
+  @apply outline-2 outline-offset-2 outline-ink;
+}
+
+@layer components {
+  .card {
+    @apply rounded-[14px] border border-edge bg-card;
+  }
+  .input {
+    @apply h-11 w-full rounded-[10px] border border-transparent bg-mist px-3.5 text-[15px] text-ink outline-none transition-colors placeholder:text-faint hover:bg-mist-dark/60 focus:border-sun focus:bg-white;
+  }
+  textarea.input {
+    @apply h-auto py-3 leading-relaxed;
+  }
+  select.input {
+    @apply cursor-pointer appearance-none pr-10;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23222' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-size: 12px;
+    background-position: right 1rem center;
+    background-repeat: no-repeat;
+  }
+  .label {
+    @apply mb-2 block text-[14px] font-medium text-ink;
+  }
+  /* Buttons: sunflower, pale, grey. */
+  .btn-sun {
+    @apply inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-sun px-5 text-[15px] font-medium text-ink transition-colors hover:bg-sun-deep disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-pale {
+    @apply inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-sun-pale px-5 text-[15px] font-medium text-ink transition-colors hover:bg-sun/60 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-grey {
+    @apply inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-mist px-5 text-[15px] font-medium text-ink transition-colors hover:bg-mist-dark disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-sm {
+    @apply !h-9 !px-4 !text-[14px];
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
