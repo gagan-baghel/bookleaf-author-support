@@ -55,8 +55,6 @@ npm run typecheck && npm run lint
 
 ## Architecture
 
-![Architecture diagram](docs/diagrams/architecture.png)
-
 ```mermaid
 flowchart TD
     subgraph Browser["Browser"]
@@ -189,8 +187,6 @@ The architecture diagram is in [Architecture](#architecture) above. The rest of 
 
 One API call end to end, showing where auth, role checks and ownership are enforced.
 
-![Request flow](docs/diagrams/request-flow.png)
-
 ```mermaid
 sequenceDiagram
     autonumber
@@ -226,8 +222,6 @@ sequenceDiagram
 
 ### Ticket lifecycle
 
-![Ticket lifecycle](docs/diagrams/ticket-lifecycle.png)
-
 ```mermaid
 stateDiagram-v2
     [*] --> Open: author creates ticket<br/>(saved before any model call)
@@ -253,8 +247,6 @@ stateDiagram-v2
 
 Classification and priority are set once, right after the ticket is saved. A failure never blocks the author.
 
-![Triage](docs/diagrams/triage.png)
-
 ```mermaid
 flowchart TD
     A["Author submits POST /api/tickets"] --> B["INSERT ticket<br/>status = open, category/priority = NULL"]
@@ -277,8 +269,6 @@ flowchart TD
 
 ### Reply drafting (when an admin opens a ticket)
 
-![Reply drafting](docs/diagrams/reply-drafting.png)
-
 ```mermaid
 flowchart TD
     A["Admin opens a ticket waiting on BookLeaf"] --> B{"Cached draft newer than<br/>last author message?"}
@@ -299,8 +289,6 @@ flowchart TD
 ```
 
 ### Data model
-
-![Data model](docs/diagrams/data-model.png)
 
 ```mermaid
 erDiagram
@@ -370,8 +358,6 @@ erDiagram
 ### How the tables connect in code
 
 Foreign keys above define referential integrity; this shows which table each query starts from and which constraints (or joins) link it back. Every table is reachable from `tickets`.
-
-![Table connections](docs/diagrams/table-connections.png)
 
 ```mermaid
 flowchart LR
