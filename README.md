@@ -55,19 +55,32 @@ npm run typecheck && npm run lint
 
 ## Architecture
 
-```
-Browser (React client components, SWR polling)
-   │  JSON over REST, session in httpOnly cookie
-   ▼
-src/proxy.ts ─────────── rejects any request without a valid session
-   ▼
-src/app/api/**/route.ts  thin handlers: validate input (zod) → call a service → return JSON
-   │                     every protected handler is wrapped in route(): auth, role check, error format
-   ▼
-src/lib/tickets.ts ────── ticket rules + data access (ownership checks live here)
-src/lib/ai/*           ── triage, drafting, knowledge base, LLM client
-   ▼
-PostgreSQL (postgres.js, plain SQL)
+![Architecture diagram](docs/diagrams/architecture.png)
+
+```mermaid
+flowchart TD
+    subgraph Browser["Browser"]
+        UI["React client components<br/>author & admin portals"]
+        SWR["SWR polling<br/>every 5s while visible"]
+    end
+
+    UI -->|"JSON over REST<br/>httpOnly session cookie"| PROXY
+    SWR -->|"GET /api/tickets, /api/stats"| PROXY
+
+    PROXY["src/proxy.ts<br/>rejects requests without a valid session"]
+
+    PROXY --> ROUTES["src/app/api/**/route.ts<br/>thin handlers: zod validate → call service → JSON<br/>wrapped in route(): auth, role check, error format"]
+
+    ROUTES --> TICKETS["src/lib/tickets.ts<br/>ticket rules + data access<br/>ownership checks live here"]
+    ROUTES --> AI["src/lib/ai/*<br/>triage, drafting, knowledge base"]
+    ROUTES --> AUTH["src/lib/auth.ts<br/>scrypt hashing, jose sessions"]
+
+    AI --> LLM["src/lib/ai/llm.ts<br/>LLM client"]
+    LLM -.->|"when LLM_API_KEY is set"| PROVIDER["OpenAI-compatible API<br/>gpt-4o-mini / gemini-flash"]
+
+    TICKETS --> DB[(PostgreSQL<br/>postgres.js, plain SQL)]
+    AUTH --> DB
+    LLM -->|"usage logged to ai_calls"| DB
 ```
 
 **Stack and why**
@@ -165,6 +178,225 @@ The key is read only from server environment variables in [`llm.ts`](src/lib/ai/
   ```
 
   Measured on the free tier: about 2 seconds to classify and 3 to draft, roughly 1,000 tokens per ticket.
+
+---
+
+## Diagrams
+
+The architecture diagram is in [Architecture](#architecture) above. The rest of the system, in diagrams.
+
+### Request flow
+
+One API call end to end, showing where auth, role checks and ownership are enforced.
+
+![Request flow](docs/diagrams/request-flow.png)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant P as src/proxy.ts
+    participant R as route.ts handler
+    participant S as Service (tickets.ts / ai)
+    participant D as PostgreSQL
+
+    B->>P: request + bl_session cookie (or Bearer token)
+    alt no valid session
+        P-->>B: 401 unauthenticated
+    else session valid
+        P->>R: forward
+        R->>R: zod validate body / query
+        alt invalid
+            R-->>B: 400 validation_error
+        else valid
+            R->>S: call service with session
+            S->>S: role + ownership check
+            alt wrong role or not owner
+                S-->>R: ApiError 403 / 404
+                R-->>B: error JSON
+            else allowed
+                S->>D: parameterised SQL
+                D-->>S: rows
+                S-->>R: result
+                R-->>B: 2xx JSON
+            end
+        end
+    end
+```
+
+### Ticket lifecycle
+
+![Ticket lifecycle](docs/diagrams/ticket-lifecycle.png)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: author creates ticket<br/>(saved before any model call)
+    Open --> InProgress: admin sends public reply<br/>(claims ticket, clears draft)
+    Open --> Resolved: admin sets status
+    InProgress --> Resolved: admin sets status
+    Resolved --> Open: author writes a follow-up
+    Resolved --> Closed: admin closes
+    InProgress --> Closed: admin closes
+    Closed --> Exit: author follow-up refused<br/>(409 ticket_closed, raise a new ticket)
+    Resolved --> Exit: admin closes
+    Open --> Resolved: admin closes directly
+    Exit --> [*]
+
+    note right of Open
+        Unresolved = open + in_progress
+        Queue sorts unresolved first,
+        then priority, then oldest
+    end note
+```
+
+### Triage (on ticket creation)
+
+Classification and priority are set once, right after the ticket is saved. A failure never blocks the author.
+
+![Triage](docs/diagrams/triage.png)
+
+```mermaid
+flowchart TD
+    A["Author submits POST /api/tickets"] --> B["INSERT ticket<br/>status = open, category/priority = NULL"]
+    B --> C["201 returned to author<br/>triage runs in after()"]
+    C --> D{"LLM_API_KEY set?"}
+    D -->|yes| E["Model classifies<br/>JSON mode, temperature 0, 120-token cap"]
+    D -->|no| G
+    E --> F{"Result valid<br/>against enums?"}
+    F -->|yes| H["Save category + priority<br/>source = ai"]
+    F -->|no or error| G["Keyword classifier<br/>triage-rules.ts"]
+    G --> I["Save category + priority<br/>source = rules"]
+    H --> J["ai_calls row: purpose = classify"]
+    I --> K["Admin can re-run triage later<br/>POST /api/tickets/:id/triage"]
+    J --> K
+    K --> L["Admin overrides are kept<br/>source = admin"]
+
+    style D fill:#fff7d6,stroke:#e0b400
+    style G fill:#fff7d6,stroke:#e0b400
+```
+
+### Reply drafting (when an admin opens a ticket)
+
+![Reply drafting](docs/diagrams/reply-drafting.png)
+
+```mermaid
+flowchart TD
+    A["Admin opens a ticket waiting on BookLeaf"] --> B{"Cached draft newer than<br/>last author message?"}
+    B -->|yes| C["Return cached draft<br/>no model call"]
+    B -->|no| D{"Category known?"}
+    D -->|no| E["Run triage first<br/>category picks the KB slice"]
+    D -->|yes| F["Compute facts in code<br/>bookFacts(): payout deadline,<br/>₹1,000 threshold, overdue"]
+    E --> F
+    F --> G["Prompt = facts + one KB slice<br/>+ handling playbook + tone rules<br/>+ last 4 public messages (1,200 chars each)"]
+    G --> H{"LLM call ok?"}
+    H -->|yes| I["Cache draft on ticket<br/>source = ai"]
+    H -->|no / no key| J["Policy-correct template<br/>source = template"]
+    I --> K["Admin edits and sends<br/>sending clears the draft"]
+    J --> K
+    K --> L["Public reply: status → In Progress,<br/>ticket claimed, draft cleared"]
+
+    style J fill:#fff7d6,stroke:#e0b400
+```
+
+### Data model
+
+![Data model](docs/diagrams/data-model.png)
+
+```mermaid
+erDiagram
+    authors ||--o{ books : "writes"
+    authors ||--o| users : "author login (1:1)"
+    authors ||--o{ tickets : "raises"
+    books ||--o{ tickets : "(book_id, author_id) composite FK"
+    users ||--o{ tickets : "assigned_to (admin)"
+    tickets ||--o{ ticket_messages : "has"
+    users ||--o{ ticket_messages : "sender_id"
+    tickets ||--o{ ai_calls : "logging (SET NULL on delete)"
+
+    authors {
+        text id PK "AUTH001"
+        text name
+        text email UK
+        date joined_date
+    }
+    users {
+        serial id PK
+        text email UK
+        text password_hash
+        text role "author | admin"
+        text author_id FK "UNIQUE, authors only"
+    }
+    books {
+        text id PK "BK001"
+        text author_id FK
+        text title
+        text status "Published or In Production"
+        integer mrp "nullable"
+        integer total_royalty_earned
+        integer royalty_paid
+        integer royalty_pending
+        text cover_url "nullable"
+    }
+    tickets {
+        serial id PK
+        text author_id FK
+        text book_id FK "nullable = account level"
+        text status "open | in_progress | resolved | closed"
+        text category "nullable until triage"
+        text priority "nullable until triage"
+        text category_source "ai | rules | admin"
+        text priority_source "ai | rules | admin"
+        integer assigned_to FK
+        text ai_draft "cached"
+    }
+    ticket_messages {
+        serial id PK
+        integer ticket_id FK
+        integer sender_id FK
+        text sender_role "author | admin"
+        boolean is_internal "never true for authors"
+    }
+    ai_calls {
+        serial id PK
+        integer ticket_id FK "nullable"
+        text purpose "classify | draft"
+        integer input_tokens
+        integer output_tokens
+        boolean ok
+        integer latency_ms
+    }
+```
+
+### How the tables connect in code
+
+Foreign keys above define referential integrity; this shows which table each query starts from and which constraints (or joins) link it back. Every table is reachable from `tickets`.
+
+![Table connections](docs/diagrams/table-connections.png)
+
+```mermaid
+flowchart LR
+    T["tickets<br/>(the hub)"]
+
+    T -->|"t.author_id → authors.id"| A["authors"]
+    T -->|"t.book_id → books.id<br/>composite FK (book_id, author_id)<br/>LEFT JOIN: null = account level"| BK["books"]
+    T -->|"t.assigned_to → users.id<br/>LEFT JOIN: may be unassigned"| U["users (admin)"]
+    T -->|"t.id = m.ticket_id<br/>JOIN users for sender name"| M["ticket_messages"]
+    T -->|"c.ticket_id → tickets.id<br/>ON DELETE SET NULL"| C["ai_calls"]
+
+    A -->|"a.id = u.author_id<br/>UNIQUE, author logins only"| U
+    A -->|"b.author_id"| BK
+    U -->|"m.sender_id"| M
+
+    BK -.->|"/api/books: author's shelf,<br/>admin: all or ?authorId="| UI1[/"API reads"/]
+    T -.->|"GET /api/tickets: queue with<br/>authors + books + assignee"| UI1
+    M -.->|"GET /api/tickets/:id:<br/>conversation, members only"| UI1
+    C -.->|"GET /api/stats:<br/>last 24h usage"| UI1
+```
+
+- **`tickets` is the hub.** The queue query (`src/lib/tickets.ts:50`) joins `authors`, `books` and `users` onto `tickets` in one read; a single ticket (`src/lib/tickets.ts:88`, `:109`) joins `authors`, `users` and `ticket_messages` (with `users` again for each sender's name).
+- **`users` is shared by both roles.** An author login links 1:1 to `authors` (nullable `users.author_id`, `UNIQUE`, with `CHECK ((role = 'author') = (author_id IS NOT NULL))`); admins have none. `tickets.assigned_to` and `ticket_messages.sender_id` both point at `users`, so assignment can only be an admin (`src/lib/tickets.ts:193`).
+- **`books` has two links to a ticket**: `tickets.author_id → authors.id` for ownership, and the composite `(book_id, author_id) → books(id, author_id)` so the database refuses a ticket about another author's book.
+- **`ai_calls` is optional.** It is written by the LLM client (`src/lib/ai/llm.ts:95`) with `ON DELETE SET NULL`, so deleting a ticket keeps the usage log; `GET /api/stats` reads it alone for the last 24 hours (`src/lib/tickets.ts:80`).
 
 ---
 
